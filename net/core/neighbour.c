@@ -13,6 +13,7 @@
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <linux/vpnhide.h>
 #include <linux/slab.h>
 #include <linux/kmemleak.h>
 #include <linux/types.h>
@@ -2927,6 +2928,13 @@ static int neigh_get(struct sk_buff *in_skb, struct nlmsghdr *nlh,
 	int dev_idx = 0;
 	int err;
 
+#ifdef CONFIG_VPNHIDE
+	{
+		int _vh_err = vpnhide_point_query_error(nlh);
+		if (_vh_err)
+			return _vh_err;
+	}
+#endif
 	err = neigh_valid_get_req(nlh, &tbl, &dst, &dev_idx, &ndm_flags,
 				  extack);
 	if (err < 0)
