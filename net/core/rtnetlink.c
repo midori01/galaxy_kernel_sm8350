@@ -12,6 +12,7 @@
  *	Vitaly E. Lavrov		RTA_OK arithmetics was wrong.
  */
 
+#include <linux/vpnhide.h>
 #include <linux/bitops.h>
 #include <linux/errno.h>
 #include <linux/module.h>
@@ -1600,6 +1601,11 @@ static int rtnl_fill_ifinfo(struct sk_buff *skb,
 	struct ifinfomsg *ifm;
 	struct nlmsghdr *nlh;
 	struct Qdisc *qdisc;
+
+#ifdef CONFIG_VPNHIDE
+	if (dev && vpnhide_should_hide_dev(dev))
+		return 0;
+#endif
 
 	ASSERT_RTNL();
 	nlh = nlmsg_put(skb, pid, seq, type, sizeof(*ifm), flags);
@@ -4073,6 +4079,10 @@ static int rtnl_fdb_dump(struct sk_buff *skb, struct netlink_callback *cb)
 	if (err < 0)
 		return err;
 
+#ifdef CONFIG_VPNHIDE
+	if (cb->strict_check && vpnhide_should_hide_ifindex(br_idx))
+		return -ENODEV;
+#endif
 	if (br_idx) {
 		br_dev = __dev_get_by_index(net, br_idx);
 		if (!br_dev)
@@ -4227,6 +4237,13 @@ static int rtnl_fdb_get(struct sk_buff *in_skb, struct nlmsghdr *nlh,
 	u16 vid = 0;
 	int err;
 
+#ifdef CONFIG_VPNHIDE
+	{
+		int _vh_err = vpnhide_point_query_error(nlh);
+		if (_vh_err)
+			return _vh_err;
+	}
+#endif
 	err = valid_fdb_get_strict(nlh, tb, &ndm_flags, &br_idx,
 				   &brport_idx, &addr, &vid, extack);
 	if (err < 0)
@@ -4840,6 +4857,10 @@ static int rtnl_fill_statsinfo(struct sk_buff *skb, struct net_device *dev,
 
 	ASSERT_RTNL();
 
+#ifdef CONFIG_VPNHIDE
+	if (dev && vpnhide_should_hide_ifindex(dev->ifindex))
+		return (flags & NLM_F_MULTI) ? 0 : -ENODEV;
+#endif
 	nlh = nlmsg_put(skb, pid, seq, type, sizeof(*ifsm), flags);
 	if (!nlh)
 		return -EMSGSIZE;
@@ -5086,6 +5107,13 @@ static int rtnl_stats_get(struct sk_buff *skb, struct nlmsghdr *nlh,
 	u32 filter_mask;
 	int err;
 
+#ifdef CONFIG_VPNHIDE
+	{
+		int _vh_err = vpnhide_point_query_error(nlh);
+		if (_vh_err)
+			return _vh_err;
+	}
+#endif
 	err = rtnl_valid_stats_req(nlh, netlink_strict_get_check(skb),
 				   false, extack);
 	if (err)

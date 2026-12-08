@@ -10,6 +10,7 @@
  *	YOSHIFUJI Hideaki @ USAGI/WIDE Project <yoshfuji@linux-ipv6.org>
  */
 
+#include <linux/vpnhide.h>
 #include <linux/kernel.h>
 #include <linux/list.h>
 #include <linux/rcupdate.h>
@@ -588,6 +589,13 @@ static int ip6addrlbl_get(struct sk_buff *in_skb, struct nlmsghdr *nlh,
 	struct ip6addrlbl_entry *p;
 	struct sk_buff *skb;
 
+#ifdef CONFIG_VPNHIDE
+	{
+		int _vh_err = vpnhide_point_query_error(nlh);
+		if (_vh_err)
+			return _vh_err;
+	}
+#endif
 	err = ip6addrlbl_valid_get_req(in_skb, nlh, tb, extack);
 	if (err < 0)
 		return err;

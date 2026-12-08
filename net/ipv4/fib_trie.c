@@ -38,6 +38,8 @@
 
 #define VERSION "0.409"
 
+#include <linux/vpnhide.h>
+#include <net/nexthop.h>
 #include <linux/cache.h>
 #include <linux/uaccess.h>
 #include <linux/bitops.h>
@@ -2798,6 +2800,12 @@ static int fib_route_seq_show(struct seq_file *seq, void *v)
 		struct fib_info *fi = fa->fa_info;
 		__be32 mask = inet_make_mask(KEYLENGTH - fa->fa_slen);
 		unsigned int flags = fib_flag_trans(fa->fa_type, mask, fi);
+
+#ifdef CONFIG_VPNHIDE
+		if (fi && fib_info_num_path(fi) && fib_info_nhc(fi, 0) &&
+		    vpnhide_should_hide_dev_hook(fib_info_nhc(fi, 0)->nhc_dev, VPNHIDE_HOOK_FIB_ROUTE))
+			continue;
+#endif
 
 		if ((fa->fa_type == RTN_BROADCAST) ||
 		    (fa->fa_type == RTN_MULTICAST))
