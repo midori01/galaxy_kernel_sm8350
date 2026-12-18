@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0
+config RKPVB
+	bool "Green the RKP verified-boot state for selected apps"
+	depends on ARM64 && KPROBES && HAVE_HW_BREAKPOINT
+	default y
+	help
+	  Rewrite the RKP verified-boot state ("vb_state") reported to a
+	  configurable set of apps to "green", inside those apps' own
+	  processes and after signature verification, using a per-thread
+	  hardware breakpoint. The target app list is written to
+	  /proc/rkpvb/targets; with an empty list the feature is inert.
+
+	  If unsure, say Y.
