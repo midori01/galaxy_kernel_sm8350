@@ -240,6 +240,11 @@ void fuse_queue_forget(struct fuse_conn *fc, struct fuse_forget_link *forget,
 {
 	struct fuse_iqueue *fiq = &fc->iq;
 
+	if (nodeid == 0) {
+		kfree(forget);
+		return;
+	}
+
 	forget->forget_one.nodeid = nodeid;
 	forget->forget_one.nlookup = nlookup;
 
@@ -461,6 +466,19 @@ static void fuse_adjust_compat(struct fuse_conn *fc, struct fuse_args *args)
 			break;
 		}
 	}
+
+	if ((args->opcode == FUSE_LOOKUP ||
+	     args->opcode == (FUSE_LOOKUP | FUSE_POSTFILTER)) &&
+	    args->out_numargs > 1 && !fuse_bpf_backing_allowed(fc)) {
+		/*
+		 * Keep out_numargs and out_args[1].value intact for callers
+		 * such as fuse_bpf_simple_request(), while clearing out_argvar
+		 * and out_args[1].size so copy_out_args() rejects any trailing
+		 * fuse_entry_bpf_out payload.
+		 */
+		args->out_argvar = false;
+		args->out_args[1].size = 0;
+	}
 }
 
 static void fuse_force_creds(struct fuse_conn *fc, struct fuse_req *req)
@@ -474,6 +492,7 @@ static void fuse_args_to_req(struct fuse_req *req, struct fuse_args *args)
 {
 	req->in.h.opcode = args->opcode;
 	req->in.h.nodeid = args->nodeid;
+	req->in.h.error_in = args->error_in;
 	req->args = args;
 	if (args->end)
 		__set_bit(FR_ASYNC, &req->flags);
@@ -1581,6 +1600,7 @@ static int fuse_notify_store(struct fuse_conn *fc, unsigned int size,
 	struct fuse_notify_store_out outarg;
 	struct inode *inode;
 	struct address_space *mapping;
+	struct fuse_inode_identifier fii = {};
 	u64 nodeid;
 	int err;
 	pgoff_t index;
@@ -1602,6 +1622,7 @@ static int fuse_notify_store(struct fuse_conn *fc, unsigned int size,
 		goto out_finish;
 
 	nodeid = outarg.nodeid;
+	fii.nodeid = nodeid;
 
 	down_read(&fc->killsb);
 
@@ -1609,7 +1630,7 @@ static int fuse_notify_store(struct fuse_conn *fc, unsigned int size,
 	if (!fc->sb)
 		goto out_up_killsb;
 
-	inode = ilookup5(fc->sb, nodeid, fuse_inode_eq, &nodeid);
+	inode = ilookup5(fc->sb, nodeid, fuse_inode_eq, &fii);
 	if (!inode)
 		goto out_up_killsb;
 
@@ -1778,8 +1799,11 @@ static int fuse_notify_retrieve(struct fuse_conn *fc, unsigned int size,
 	err = -ENOENT;
 	if (fc->sb) {
 		u64 nodeid = outarg.nodeid;
+		struct fuse_inode_identifier fii = {
+			.nodeid = nodeid,
+		};
 
-		inode = ilookup5(fc->sb, nodeid, fuse_inode_eq, &nodeid);
+		inode = ilookup5(fc->sb, nodeid, fuse_inode_eq, &fii);
 		if (inode) {
 			err = fuse_retrieve(fc, inode, &outarg);
 			iput(inode);
@@ -1944,10 +1968,49 @@ static ssize_t fuse_dev_do_write(struct fuse_dev *fud,
 		err = copy_out_args(cs, req->args, nbytes);
 	fuse_copy_finish(cs);
 
-	if (!err && req->in.h.opcode == FUSE_CANONICAL_PATH) {
+	if (!err && req->in.h.opcode == FUSE_CANONICAL_PATH && !oh.error) {
 		char *path = (char *)req->args->out_args[0].value;
 		path[req->args->out_args[0].size - 1] = 0;
 		req->out.h.error = kern_path(path, 0, req->args->canonical_path);
+	}
+
+	if (!err && !oh.error &&
+	    (req->in.h.opcode == FUSE_LOOKUP ||
+	     req->in.h.opcode == (FUSE_LOOKUP | FUSE_POSTFILTER)) &&
+	    req->args->out_numargs > 1 && req->args->out_args[1].size != 0 &&
+	    (!fuse_bpf_backing_allowed(fc) ||
+	     req->args->out_args[1].size != sizeof(struct fuse_entry_bpf_out)))
+		err = -EINVAL;
+
+	if (!err && !oh.error && fuse_bpf_backing_allowed(fc) &&
+	    (req->in.h.opcode == FUSE_LOOKUP ||
+	     req->in.h.opcode == (FUSE_LOOKUP | FUSE_POSTFILTER)) &&
+	    req->args->out_numargs > 1 &&
+	    req->args->out_args[1].size == sizeof(struct fuse_entry_bpf_out)) {
+		struct fuse_entry_bpf_out *febo = (struct fuse_entry_bpf_out *)
+				req->args->out_args[1].value;
+		struct fuse_entry_bpf *feb = container_of(febo, struct fuse_entry_bpf, out);
+
+		if (febo->backing_action == FUSE_ACTION_REPLACE) {
+			struct file *bf = fget(febo->backing_fd);
+
+			if (bf) {
+				umode_t mode = file_inode(bf)->i_mode;
+
+				if (!S_ISREG(mode) && !S_ISDIR(mode)) {
+					fput(bf);
+					bf = ERR_PTR(-EINVAL);
+				} else if (bf->f_inode->i_sb->s_magic == FUSE_SUPER_MAGIC ||
+					   bf->f_inode->i_sb->s_stack_depth >=
+						FILESYSTEM_MAX_STACK_DEPTH) {
+					fput(bf);
+					bf = ERR_PTR(-ELOOP);
+				}
+			}
+			feb->backing_file = bf;
+		}
+		if (febo->bpf_action == FUSE_ACTION_REPLACE)
+			feb->bpf_file = fget(febo->bpf_fd);
 	}
 
 	spin_lock(&fpq->lock);
